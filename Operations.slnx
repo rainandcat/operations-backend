@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Operations.Api/Operations.Api.csproj" />
+  <Project Path="src/Operations.Data/Operations.Data.csproj" />
+  <Project Path="src/Operations.Worker/Operations.Worker.csproj" />
+  <Project Path="tests/Operations.IntegrationTests/Operations.IntegrationTests.csproj" />
+</Solution>

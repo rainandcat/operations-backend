@@ -1,0 +1,36 @@
+name: Backend CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sql-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Compile
+        run: dotnet build Operations.slnx -c Release
+      - name: Start disposable SQL Server
+        run: |
+          password="Ci!9$(openssl rand -hex 20)"
+          echo "::add-mask::$password"
+          export MSSQL_SA_PASSWORD="$password"
+          export DEMO_PASSWORD="Demo!9$(openssl rand -hex 18)"
+          docker compose -f compose.yaml -f compose.ci.yaml up -d --wait --wait-timeout 150 sql
+          echo "OPERATIONS_TEST_SQL=Server=localhost,1433;User Id=sa;Password=$password;TrustServerCertificate=True" >> "$GITHUB_ENV"
+      - name: Run real SQL integration tests
+        run: dotnet test Operations.slnx -c Release --no-build --logger trx --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-results
+          path: TestResults/*.trx
+          if-no-files-found: ignore

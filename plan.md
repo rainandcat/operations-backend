@@ -76,13 +76,20 @@ Worker 輪詢 SQL Server 的 OutboxEvents。每筆事件的處理交易會鎖定
 - [x] 驗證兩站的 HTTPS 代理可取得帶 `Secure` 和 `HttpOnly` 的防偽 Cookie。實際 API 共 17 個案例通過。包含未登入讀取、登出及送審共 15 個請求回 `401 UNAUTHORIZED`，兩站登入缺少防偽 token 共 2 個請求回 `400 VALIDATION_ERROR`。
 - [x] 在 `localhost` 的 `OperationsDemo` 套用初始 migration。使用者以 Windows 驗證在 SSMS 手動確認資料表與 migration 紀錄。
 - [x] 在使用者以 Windows 身分啟動的本機 API 上，兩站 login 均能執行 SQL Server 帳號查詢。帶有效防偽 token 的不存在帳號回 `401 UNAUTHORIZED`，缺少 token 回 `400 VALIDATION_ERROR`。
-- [ ] 重跑 migration 並執行 seed 兩次，核對案件數與摘要，確認沒有重複建立資料。
+- [x] 重跑 migration 並執行 seed 兩次，核對案件數與摘要，確認沒有重複建立資料。
 - [x] 用 Playwright 在兩站 HTTPS 頁面實測真實 API 登入、返回原頁、重整還原與登出。以兩個會員帳號驗證跨帳號活動回 `404`，operator 送審回 `403`，reviewer 缺少防偽 token 的送審回 `400` 且案件仍待審。
 - [x] 以真實 API 驗證會員可查本人錢包、活動明細、篩選分頁與通知，營運可搜尋客戶，並核對兩端同一筆活動的 ID 與金額。觀察到 2 位客戶、3 筆活動及 5 件審核案，實際待審與儀表板摘要皆為 2。
-- [ ] 補驗錢包金額及幣別的顯示格式、空列表與相同排序值的分頁順序。
-- [ ] 用真實 SQL Server 整合測試讓兩位 reviewer 同時處理同案。確認一人成功、一人收到 `409`，資料庫只有一筆決策事件，重新登入仍可看到決策。
-- [ ] 模擬 API 在寫入 Outbox 時失敗，確認案件維持 pending、沒有殘留事件，重試可成功。
-- [ ] 暫停 Worker 後審核案件，確認案件立即更新、事件累積、摘要仍顯示舊數值與時間。重啟 Worker 後確認摘要追上且待審數只減一。
-- [ ] 模擬 Worker 在交易提交前中斷，再重啟並重送同一事件 ID。核對摘要、處理紀錄和案件實際待審數，確認無漏算或重複扣減。
+- [x] 驗證 API 錢包金額字串及幣別、空列表與相同排序值的分頁順序。
+- [x] 用真實 SQL Server 整合測試讓兩位 reviewer 同時處理同案。確認一人成功、一人收到 `409`，資料庫只有一筆決策事件，重新登入仍可看到決策。
+- [x] 模擬 API 在寫入 Outbox 時失敗，確認案件維持 pending、沒有殘留事件，重試可成功。
+- [x] 暫停 Worker 後審核案件，確認案件立即更新、事件累積、摘要仍顯示舊數值與時間（時間欄位以 SQL 測試核對）。重啟 Worker 後確認摘要追上且待審數只減一。
+- [x] 讓 Worker 寫入收據失敗，以新的 DbContext 恢復消費並重送同一事件 ID。核對摘要、處理紀錄和案件實際待審數，確認無漏算或重複扣減。
 - [ ] 在瀏覽器以真實 API 送出一筆有效審核並確認 Worker 更新儀表板。在目標使用地區驗證幣安即時行情與斷線重連。
 - [ ] 跑完可重複的面試演示順序（記錄初始數值 → 暫停 Worker → 兩人競爭審核 → 重啟 Worker → 重送事件 → 比對結果），保留測試輸出與事件 ID 供核對。
+
+### 2026-12-14 後端驗收紀錄
+
+- Release 的 8 項 xUnit 整合測試在本機 SQL Server 通過。每個案例使用獨立資料庫。測試程式見 [OperationsTests.cs](tests/Operations.IntegrationTests/OperationsTests.cs)。
+- Docker Compose 啟動 SQL Server 2022、init、API、Worker。readiness 回 Healthy，Swagger UI 和經代理的防偽請求皆回 200。
+- 停止 Worker，兩位 reviewer 對 R-1001 同時送出 approve，分別收到 200 和 409。實際待審數為 1，儀表板仍為 2。啟動 Worker 後透過 API 讀回 1。事件 ID 為 61410488-1b6d-4051-96de-8f6d734941cf。測試資料卷已清理。
+- 事件重送與故障注入使用獨立 xUnit 案例。尚未將瀏覽器、停啟及事件重送串成同一次展示。GitHub Actions 需要遠端執行才能確認結果。

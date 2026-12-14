@@ -1,0 +1,66 @@
+name: operations-demo
+x-api: &api
+  image: ${COMPOSE_PROJECT_NAME}-api:local
+  build: .
+x-db: &db
+  ConnectionStrings__Operations: "Server=sql;Database=OperationsDemo;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD};TrustServerCertificate=True"
+
+services:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD}
+      MSSQL_PID: Developer
+    volumes:
+      - db:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q 'SELECT 1' -b"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  init:
+    <<: *api
+    depends_on:
+      sql:
+        condition: service_healthy
+    environment:
+      <<: *db
+      Operations__DemoPassword: ${DEMO_PASSWORD:?Set DEMO_PASSWORD}
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["dotnet Operations.Api.dll --migrate && dotnet Operations.Api.dll --seed"]
+  api:
+    <<: *api
+    environment:
+      <<: *db
+      ASPNETCORE_ENVIRONMENT: Development
+      Operations__TrustedProxies__0: "${PROXY_IP:-192.168.65.1}"
+      Operations__TrustedProxies__1: "172.29.247.1"
+      ASPNETCORE_URLS: http://+:5080
+    ports:
+      - "127.0.0.1:${API_PORT:-5080}:5080"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+  worker:
+    build:
+      context: .
+      args:
+        SERVICE: Operations.Worker
+    command: ["Operations.Worker.dll"]
+    environment:
+      <<: *db
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+volumes:
+  db: {}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.247.0/24
+          gateway: 172.29.247.1

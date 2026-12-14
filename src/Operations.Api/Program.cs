@@ -11,6 +11,10 @@ using Microsoft.EntityFrameworkCore;
 using Operations.Data;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Logging.ClearProviders();
+builder.Logging.AddJsonConsole();
+builder.Services.AddOpenApi();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReady>("operations");
 builder.Services.AddDbContext<OperationsDb>(options =>
     options.UseSqlServer(OperationsDb.ConnectionString(builder.Configuration)));
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
@@ -83,6 +87,14 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
 
+app.MapHealthChecks("/health/live", new() { Predicate = _ => false });
+app.MapHealthChecks("/health/ready");
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+    app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Operations v1"));
+}
+
 var client = app.MapGroup("/api/v1/client").RequireAuthorization("client");
 var manager = app.MapGroup("/api/v1/manager").RequireAuthorization("manager");
 MapSession(client, "client");
@@ -109,13 +121,15 @@ manager.MapPost("/reviews/{id}/decision", async (string id, Decision body, HttpC
         return await db.ReviewCases.AnyAsync(r => r.Id == id, ct)
             ? Error(409, "CONFLICT") : Error(404, "NOT_FOUND");
 
+    var eventId = Guid.NewGuid();
     db.OutboxEvents.Add(new OutboxEvent
     {
-        Id = Guid.NewGuid(), ReviewCaseId = id, Kind = ReviewDecided.Kind, CreatedAt = now
+        Id = eventId, ReviewCaseId = id, Kind = ReviewDecided.Kind, CreatedAt = now
     });
     await db.SaveChangesAsync(ct);
     var row = await db.ReviewCases.SingleAsync(r => r.Id == id, ct);
     await transaction.CommitAsync(ct);
+    app.Logger.LogInformation("Committed review {CaseId} as {Status} with event {EventId}", id, status, eventId);
     return Reads.Ok(Reads.Review(row), now);
 }).RequireAuthorization("review_cases");
 await app.RunAsync();

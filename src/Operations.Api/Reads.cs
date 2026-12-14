@@ -78,7 +78,7 @@ internal static class Reads
         });
         manager.MapGet("/reviews", async (OperationsDb db, CancellationToken ct) =>
             Ok((await db.ReviewCases.OrderByDescending(r => r.SubmittedAt).ThenBy(r => r.Id).ToArrayAsync(ct))
-                .Select(Review).ToArray()));
+                .Select(Review).ToArray())).RequireAuthorization("review_cases");
         manager.MapGet("/dashboard", async (OperationsDb db, CancellationToken ct) =>
         {
             var summary = await db.DashboardSummary.SingleAsync(s => s.Id == 1, ct);
