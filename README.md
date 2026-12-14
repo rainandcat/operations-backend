@@ -14,6 +14,10 @@
 
 兩個 React 專案各自獨立，未設定旗標時使用 Mock。這個儲存庫包含後端、資料庫 migration 和測試。展示帳戶及交易資料均為虛構，公開市場行情由瀏覽器直連 Binance。
 
+[會員站原始碼](https://github.com/rainandcat/react-operations-client) · [營運站原始碼](https://github.com/rainandcat/react-operations-manager) · [會員站展示](https://react-operations-client.vercel.app/?mode=demo) · [營運站展示](https://react-operations-manager.vercel.app/login)
+
+兩個公開展示預設使用獨立的 Mock 資料。要看同一個審核結果如何同時影響會員通知與營運儀表板，請使用本機整合環境。
+
 ## 快速啟動
 
 需要 Docker Compose v2 與可執行 SQL Server 2022 的 Linux 容器環境。以下 PowerShell 指令只在首次使用時建立本機 `.env`。啟動 SQL Server 容器會接受該映像的授權條款。這份組態使用 Developer 版、共用 sa 連線和開發文件，限本機展示。
@@ -34,11 +38,11 @@ SQL 健康檢查通過後，init 執行 migration 和 seed，結束碼 0 代表�
 
 | 帳號 | 權限 |
 | --- | --- |
-| member1、member2 | 僅本人資料 |
+| member1 到 member12 | 僅本人資料 |
 | operator | 儀表板、客戶與活動查詢 |
 | reviewer1、reviewer2 | 另可查閱及決定審核案件 |
 
-展示登入密碼為本機 `.env` 的 DEMO_PASSWORD。請保留該檔案，勿上傳。重跑 seed 不會重設密碼或覆蓋決策。新資料庫有 2 位客戶、3 筆活動及 5 件案件，其中 2 件待審。
+展示登入密碼為本機 `.env` 的 DEMO_PASSWORD。請保留該檔案，勿上傳。重跑 seed 不會重設密碼或覆蓋決策。新資料庫有 12 位客戶、75 筆活動、25 則通知及 15 件案件，其中 7 件待審。舊版展示庫重跑 seed 時會補入擴充資料，保留原有決策與未消費事件。
 
 ```powershell
 docker compose logs --tail 30 api worker
@@ -83,6 +87,10 @@ erDiagram
         string ReviewCaseId FK,UK
         string Kind
         datetimeoffset ProcessedAt
+        int FailureCount
+        datetimeoffset NextAttemptAt
+        datetimeoffset DeadLetteredAt
+        string LastErrorType
     }
     ProcessedEvents {
         guid Id PK
@@ -108,7 +116,7 @@ sequenceDiagram
     R->>A: POST decision
     A->>S: BEGIN + UPDATE WHERE Id matches AND Status is pending
     alt 更新一列
-        A->>S: INSERT ReviewDecided + COMMIT
+        A->>S: INSERT 通知與 ReviewDecided + COMMIT
         A-->>R: 200 決策已儲存
     else 案件已決定
         A-->>R: 409 重新查詢
@@ -123,7 +131,30 @@ sequenceDiagram
     A-->>R: 最新已提交摘要
 ```
 
-案件決策與事件寫入同一交易，寫入失敗時一起回滾。背景處理失敗後按 1、2、4 秒逐步退避，上限 30 秒。API 和 Worker 的 JSON 日誌都帶事件 ID，可追查等待時間、重試與結果。永久錯誤目前會阻塞後續事件，尚無自動隔離機制。
+案件決策、會員通知與事件寫入同一交易。以 R-1001 為例，送審成功後 member2 即可查到結果，member1 看不到這則通知。儀表板的待審數由 Worker 稍後更新。API 和 Worker 的 JSON 日誌可用同一事件 ID 核對。
+
+### 失敗事件與人工重送
+
+Worker 從到期且未隔離的事件中選最舊一筆。處理失敗時先回滾，再保存失敗次數、錯誤類別及下次重試時間。每筆事件依序等待 1、2、4、8 秒，第五次失敗後標記 DeadLetteredAt。隔離期間該筆決策仍有效，摘要有可能高於實際待審數。
+
+升級既有環境時先停舊 Worker，套用 OutboxRetries migration，再啟動新版 API 與 Worker。舊事件的 FailureCount 預設為 0。舊 Worker 不認識隔離標記，請勿混跑。
+
+在目標資料庫查詢隔離事件，修正根因後才重送。
+
+```sql
+SELECT Id, ReviewCaseId, FailureCount, LastErrorType, DeadLetteredAt
+FROM OutboxEvents
+WHERE DeadLetteredAt IS NOT NULL AND ProcessedAt IS NULL
+ORDER BY DeadLetteredAt;
+```
+
+```powershell
+$eventId = Read-Host '輸入已確認的隔離事件 GUID'
+docker compose run --rm --no-deps worker Operations.Worker.dll --replay $eventId
+docker compose logs --tail 30 worker
+```
+
+本機原始碼可用 `dotnet run --project src/Operations.Worker -- --replay $eventId`。指令只重排一筆已隔離且未處理的事件，保留原 ID，清除重試狀態並退出。正常執行的 Worker 會在下次輪詢消費。請核對處理收據與摘要。
 
 ## 從原始碼執行
 
@@ -143,9 +174,19 @@ dotnet run --project src/Operations.Api -- --urls http://127.0.0.1:5080
 
 ## 連接兩個 React 網站
 
-兩站各自設 `VITE_OPERATIONS_API=true`，使用已信任的 localhost HTTPS PFX 憑證。設定 `OPERATIONS_DEV_TLS_PFX` 與 `OPERATIONS_DEV_TLS_PASSWORD` 後執行 `npm run dev`。憑證放在工作區之外，可使用 `dotnet dev-certs https` 匯出。
+先在[會員站整合分支](https://github.com/rainandcat/react-operations-client/tree/integration/operations-http)與[營運站整合分支](https://github.com/rainandcat/react-operations-manager/tree/integration/operations-http)使用 `git switch integration/operations-http`。兩站各自設 `VITE_OPERATIONS_API=true`，使用已信任的 localhost HTTPS PFX 憑證。設定 `OPERATIONS_DEV_TLS_PFX` 與 `OPERATIONS_DEV_TLS_PASSWORD` 後執行 `npm run dev`。憑證放在工作區之外，可使用 `dotnet dev-certs https` 匯出。
 
 Vite 將同源 /api 轉送到 `http://127.0.0.1:5080`，可用 `VITE_OPERATIONS_PROXY_TARGET` 覆蓋。登入及防偽 Cookie 要求 Secure，請從 HTTPS 網站操作。若 Docker Desktop 使用其他代理來源，將 .env 的 PROXY_IP 設為已確認的代理 IP。自行部署時透過 Operations__TrustedProxies__0 等設定指定可信代理。
+
+### 瀏覽器整合演練
+
+在兩站分別完成 `npm ci`，營運站安裝 Playwright Chromium。設定前述 PFX 絕對路徑和密碼後，在後端根目錄執行下列命令。參數是包含兩個 React 資料夾的目錄。需要 Node.js 22、Docker 及可用的 15890、15901、15902 連接埠。若已啟動同子網路的展示環境，先在該環境執行 `docker compose down` 保留資料卷。
+
+```powershell
+node scripts/browser-demo.mjs ../../../react
+```
+
+腳本以隨機專案名稱和密碼建立一次性 SQL Server 環境。兩個瀏覽器工作階段同時提交 R-1001，核對 200 和 409、會員通知、Worker 恢復與同 ID 重送，結束時移除本次容器和資料卷。腳本只對這個臨時資料庫重設處理標記。
 
 ## 自動化驗證
 
@@ -162,6 +203,7 @@ dotnet test Operations.slnx -c Release
 | 查詢 | 同時間依 ID 分頁、空結果、非法參數 |
 | 同案併發 | 一筆 200、一筆 409、唯一事件、重新登入後決策一致 |
 | 寫入故障 | Outbox 寫入失敗時案件回滾，恢復後可重試 |
+| 升級與隔離 | 舊事件可消費，第五次失敗後其他事件繼續處理，修復後可重送一次 |
 | 消費故障 | 收據失敗時摘要回滾，重送同一事件只扣一次 |
 
 [GitHub Actions](.github/workflows/ci.yml) 在 push、pull request 或手動觸發時建置 Release，啟動隔離的 SQL Server 容器，執行測試並上傳 TRX。

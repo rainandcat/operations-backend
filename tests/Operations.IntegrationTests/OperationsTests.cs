@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Operations.Data;
 using Operations.Worker;
@@ -84,11 +86,12 @@ public sealed class OperationsTests : IAsyncLifetime
         await using var db = Db();
         await db.Database.MigrateAsync();
         await Seed(db);
-        Assert.Equal(5, await db.Users.CountAsync());
-        Assert.Equal(2, await db.Customers.CountAsync());
-        Assert.Equal(3, await db.Activities.CountAsync());
-        Assert.Equal(5, await db.ReviewCases.CountAsync());
-        Assert.Equal(2, (await db.DashboardSummary.SingleAsync()).PendingReviewCount);
+        Assert.Equal(15, await db.Users.CountAsync());
+        Assert.Equal(12, await db.Customers.CountAsync());
+        Assert.Equal(75, await db.Activities.CountAsync());
+        Assert.Equal(15, await db.ReviewCases.CountAsync());
+        Assert.Equal(25, await db.Notifications.CountAsync());
+        Assert.Equal(7, (await db.DashboardSummary.SingleAsync()).PendingReviewCount);
     }
 
     [Fact]
@@ -152,7 +155,7 @@ public sealed class OperationsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(Decision, body)).StatusCode);
         await using var db = Db();
         Assert.Empty(await db.OutboxEvents.ToListAsync());
-        Assert.Equal(2, await db.ReviewCases.CountAsync(c => c.Status == "pending"));
+        Assert.Equal(7, await db.ReviewCases.CountAsync(c => c.Status == "pending"));
     }
 
     [Fact]
@@ -170,6 +173,11 @@ public sealed class OperationsTests : IAsyncLifetime
         Assert.Equal(results[0].IsSuccessStatusCode ? "approved" : "rejected", row.Status);
         Assert.NotNull(row.ReviewedAt);
         Assert.Equal(row.Id, (await db.OutboxEvents.SingleAsync()).ReviewCaseId);
+        Assert.Single(await db.Notifications.Where(n => n.Title == "Review decision").ToListAsync());
+        using var owner = await Login("member2", Client);
+        using var other = await Login("member1", Client);
+        Assert.Contains("R-1001", await owner.GetStringAsync(Client + "/notifications?kind=account"));
+        Assert.DoesNotContain("R-1001", await other.GetStringAsync(Client + "/notifications?kind=account"));
         using var fresh = await Login("reviewer1");
         var reviews = await fresh.GetFromJsonAsync<JsonElement>(Manager + "/reviews");
         Assert.Equal(row.Status, reviews.GetProperty("data").EnumerateArray()
@@ -186,6 +194,7 @@ public sealed class OperationsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.InternalServerError, (await http.PostAsJsonAsync(Decision, body)).StatusCode);
         Assert.Equal("pending", (await db.ReviewCases.SingleAsync(r => r.Id == "R-1001")).Status);
         Assert.Empty(await db.OutboxEvents.ToListAsync());
+        Assert.False(await db.Notifications.AnyAsync(n => n.Title == "Review decision"));
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE OutboxEvents DROP CONSTRAINT RejectEvent");
         (await http.PostAsJsonAsync(Decision, body)).EnsureSuccessStatusCode();
         Assert.Equal("needs_info", (await db.ReviewCases.AsNoTracking().SingleAsync(r => r.Id == "R-1001")).Status);
@@ -205,7 +214,7 @@ public sealed class OperationsTests : IAsyncLifetime
         var before = await db.DashboardSummary.AsNoTracking().SingleAsync();
         (await http.PostAsJsonAsync(Decision, new { decision = "approve" })).EnsureSuccessStatusCode();
         var id = (await db.OutboxEvents.AsNoTracking().SingleAsync()).Id;
-        Assert.Equal(1, await db.ReviewCases.CountAsync(r => r.Status == "pending"));
+        Assert.Equal(6, await db.ReviewCases.CountAsync(r => r.Status == "pending"));
         Assert.Equal(before, await db.DashboardSummary.AsNoTracking().SingleAsync());
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE ProcessedEvents ADD CONSTRAINT RejectReceipt CHECK (1=0)");
         await Assert.ThrowsAsync<DbUpdateException>(() => Consume());
@@ -213,9 +222,10 @@ public sealed class OperationsTests : IAsyncLifetime
         Assert.Null((await db.OutboxEvents.AsNoTracking().SingleAsync()).ProcessedAt);
         Assert.Empty(await db.ProcessedEvents.ToListAsync());
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE ProcessedEvents DROP CONSTRAINT RejectReceipt");
+        await db.OutboxEvents.ExecuteUpdateAsync(s => s.SetProperty(e => e.NextAttemptAt, (DateTimeOffset?)null));
         Assert.Equal(id, await Consume());
         var after = await db.DashboardSummary.AsNoTracking().SingleAsync();
-        Assert.Equal(1, after.PendingReviewCount);
+        Assert.Equal(6, after.PendingReviewCount);
         Assert.True(after.UpdatedAt > before.UpdatedAt);
         await db.OutboxEvents.ExecuteUpdateAsync(s => s.SetProperty(e => e.ProcessedAt, (DateTimeOffset?)null));
         Assert.Equal(id, await Consume());
@@ -223,5 +233,62 @@ public sealed class OperationsTests : IAsyncLifetime
         Assert.Equal(after, await db.DashboardSummary.AsNoTracking().SingleAsync());
         Assert.Equal(id, (await db.ProcessedEvents.SingleAsync()).Id);
         Assert.NotNull((await db.OutboxEvents.SingleAsync()).ProcessedAt);
+    }
+
+    [Fact]
+    public async Task UpgradePreservesUnconsumedEvents()
+    {
+        using var http = await Login("reviewer1");
+        (await http.PostAsJsonAsync(Decision, new { decision = "approve" })).EnsureSuccessStatusCode();
+        await using var db = Db();
+        var id = await db.OutboxEvents.Select(e => e.Id).SingleAsync();
+        await db.GetService<IMigrator>().MigrateAsync("20261204000100_InitialOperations");
+        await db.Database.MigrateAsync();
+        await Seed(db);
+        var original = await db.OutboxEvents.SingleAsync();
+        Assert.Equal(0, original.FailureCount);
+        Assert.Null(original.DeadLetteredAt);
+        Assert.Equal(id, await Consume());
+        Assert.Equal(6, (await db.DashboardSummary.SingleAsync()).PendingReviewCount);
+    }
+
+    [Fact]
+    public async Task PoisonEventIsIsolatedAndCanOnlyBeRequeuedOnce()
+    {
+        using var http = await Login("reviewer1");
+        await using var db = Db();
+        var body = new { decision = "approve" };
+        (await http.PostAsJsonAsync(Decision, body)).EnsureSuccessStatusCode();
+        var id = (await db.OutboxEvents.AsNoTracking().SingleAsync()).Id;
+        var bad = db.OutboxEvents.Where(e => e.Id == id);
+        await bad.ExecuteUpdateAsync(s => s.SetProperty(e => e.Kind, "FutureVersion"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Consume());
+        var failed = await bad.AsNoTracking().SingleAsync();
+        Assert.Equal(1, failed.FailureCount);
+        Assert.NotNull(failed.NextAttemptAt);
+        await bad.ExecuteUpdateAsync(s => s.SetProperty(e => e.NextAttemptAt, DateTimeOffset.UtcNow.AddHours(1)));
+        Assert.Null(await Consume());
+        for (var i = 1; i < DashboardProcessor.MaxFailures; i++)
+        {
+            await bad.ExecuteUpdateAsync(s => s.SetProperty(e => e.NextAttemptAt, (DateTimeOffset?)null));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Consume());
+        }
+        var dead = await bad.AsNoTracking().SingleAsync();
+        Assert.NotNull(dead.DeadLetteredAt);
+        Assert.Equal(DashboardProcessor.MaxFailures, dead.FailureCount);
+        Assert.Null(dead.NextAttemptAt);
+        Assert.Null(dead.ProcessedAt);
+        Assert.Equal(nameof(InvalidOperationException), dead.LastErrorType);
+        (await http.PostAsJsonAsync(Decision.Replace("1001", "1002"), body)).EnsureSuccessStatusCode();
+        Assert.NotNull(await Consume());
+        Assert.Equal(6, (await db.DashboardSummary.AsNoTracking().SingleAsync()).PendingReviewCount);
+        await bad.ExecuteUpdateAsync(s => s.SetProperty(e => e.Kind, ReviewDecided.Kind));
+        Assert.Equal(1, await DashboardProcessor.ReplayAsync(db, id, default));
+        Assert.Equal(0, await DashboardProcessor.ReplayAsync(db, id, default));
+        Assert.Equal(id, await Consume());
+        Assert.Equal(0, await DashboardProcessor.ReplayAsync(db, id, default));
+        Assert.Equal(5, (await db.DashboardSummary.AsNoTracking().SingleAsync()).PendingReviewCount);
+        Assert.Equal(2, await db.ProcessedEvents.CountAsync());
+        Assert.Equal(2, await db.Notifications.CountAsync(n => n.Title == "Review decision"));
     }
 }

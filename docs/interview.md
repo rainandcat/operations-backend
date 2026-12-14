@@ -2,7 +2,7 @@
 
 ## 三分鐘實機展示
 
-使用獨立的本機展示資料庫，先確認兩件案件仍為 pending。若展示資料已用完，改用新的資料庫。Seed 不會重設已提交的決策。
+使用獨立的本機展示資料庫，先確認 R-1001 仍為 pending，新資料庫有 7 件待審。若展示資料已用完，改用新的資料庫。Seed 不會重設已提交的決策。
 
 1. 用 member1 查看 A-1002，再用 operator 開啟同一筆活動。兩邊金額都是 USD 49.50，只有員工回應帶 customerId。用 member2 讀 A-1002 會得到 404。
 2. 用兩個獨立瀏覽器設定檔登入 reviewer1 與 reviewer2。開啟同一件待審案，記錄儀表板數字與時間。
@@ -10,7 +10,7 @@
 4. 執行 `docker compose start worker`，開啟儀表板等待下次輪詢。執行 `docker compose logs api worker`，以相同的 EventId 核對提交和處理紀錄。若中途停止展示，記得啟動 Worker。
 5. 執行 `dotnet test --filter FullyQualifiedName~WorkerRollbackRecoveryAndReplayCountOnce`，說明如何在隔離資料庫重送同一 ID。此命令需要本機 SQL Server，使用 README 的測試設定。
 
-React 網站需依 README 啟用 HTTPS 與 HTTP adapter。畫面上的模擬失敗只適用 Mock 模式，HTTP 模式仍會寫入。未開兩站時，可直接展示 xUnit 案例。
+React 網站需依 README 啟用 HTTPS 與 HTTP adapter。HTTP 整合版隱藏模擬失敗按鈕。審核 R-1001 後，用 member2 重新開啟通知頁查看結果。未開兩站時，可直接展示 xUnit 案例。
 
 ## 常見追問
 
@@ -32,7 +32,7 @@ Worker 在交易中鎖定待處理列，按事件 ID 檢查 ProcessedEvents。�
 
 **事件一直失敗會怎樣？**
 
-目前依最舊事件排序，重試間隔最高 30 秒。永久錯誤會阻塞後續事件。下一步是保存重試次數、下次重試時間、隔離失敗事件，設計告警與人工重送，並定期比對實際待審數。
+每筆事件有自己的重試時間，失敗五次後隔離。其他已到期的事件仍可處理。修復根因後用 Worker 的 --replay 指令重排原事件 ID，確認只產生一筆收據。代價是允許事件跳過順序，適用於本例可交換的計數加減。若事件必須依序處理，就需要依業務實體分組控制順序。
 
 **為什麼用真實 SQL Server 測試？**
 

@@ -126,8 +126,16 @@ manager.MapPost("/reviews/{id}/decision", async (string id, Decision body, HttpC
     {
         Id = eventId, ReviewCaseId = id, Kind = ReviewDecided.Kind, CreatedAt = now
     });
-    await db.SaveChangesAsync(ct);
     var row = await db.ReviewCases.SingleAsync(r => r.Id == id, ct);
+    var outcome = status switch
+    {
+        "approved" => "approved",
+        "needs_info" => "returned for additional information",
+        _ => "rejected"
+    };
+    db.Notifications.Add(new Notification($"N-{eventId:N}", row.CustomerId, "account",
+        "Review decision", $"Your case {row.Id} was {outcome}.", now, null));
+    await db.SaveChangesAsync(ct);
     await transaction.CommitAsync(ct);
     app.Logger.LogInformation("Committed review {CaseId} as {Status} with event {EventId}", id, status, eventId);
     return Reads.Ok(Reads.Review(row), now);

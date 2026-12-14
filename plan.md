@@ -84,12 +84,19 @@ Worker 輪詢 SQL Server 的 OutboxEvents。每筆事件的處理交易會鎖定
 - [x] 模擬 API 在寫入 Outbox 時失敗，確認案件維持 pending、沒有殘留事件，重試可成功。
 - [x] 暫停 Worker 後審核案件，確認案件立即更新、事件累積、摘要仍顯示舊數值與時間（時間欄位以 SQL 測試核對）。重啟 Worker 後確認摘要追上且待審數只減一。
 - [x] 讓 Worker 寫入收據失敗，以新的 DbContext 恢復消費並重送同一事件 ID。核對摘要、處理紀錄和案件實際待審數，確認無漏算或重複扣減。
-- [ ] 在瀏覽器以真實 API 送出一筆有效審核並確認 Worker 更新儀表板。在目標使用地區驗證幣安即時行情與斷線重連。
-- [ ] 跑完可重複的面試演示順序（記錄初始數值 → 暫停 Worker → 兩人競爭審核 → 重啟 Worker → 重送事件 → 比對結果），保留測試輸出與事件 ID 供核對。
+- [x] 在 Chromium 以真實 API 送審並追蹤儀表板更新。本機另實測幣安即時成交及 WebSocket 斷線重連。
+- [x] 完成同一輪瀏覽器演練，涵蓋初始數值、暫停 Worker、兩人競爭、重啟、同 ID 重送及比對結果。
+
+### 2026-12-15 整合驗收
+
+- [瀏覽器腳本](scripts/browser-demo.mjs) 在臨時 Compose 專案啟動兩站 HTTPS、SQL Server、API 與 Worker。兩位 reviewer 同時核准 R-1001，回應為 200 與 409。member2 的通知頁出現一則核准通知。
+- 暫停 Worker 期間儀表板為 7。重啟後為 6，重送事件 `E194CBD9-48A2-4CE0-AD41-89E216C4C833` 後仍為 6，與實際待審數一致。收據與通知各一筆，測試資料卷已清除。
+- SQL Server 整合測試 10 項通過，包括舊版未處理事件升級、隔離、人工重送與通知範圍。會員站單元測試 64 項、Playwright 24 項，營運站單元測試 46 項、Playwright 14 項通過。
+- 本機 Chromium 連線 BTCUSDT，exchangeInfo、ticker、klines 均回 200，收到即時成交。主動關閉 WebSocket 後重新建立連線，頁面恢復 live。此結果只代表本次測試網路。
 
 ### 2026-12-14 後端驗收紀錄
 
 - Release 的 8 項 xUnit 整合測試在本機 SQL Server 通過。每個案例使用獨立資料庫。測試程式見 [OperationsTests.cs](tests/Operations.IntegrationTests/OperationsTests.cs)。
 - Docker Compose 啟動 SQL Server 2022、init、API、Worker。readiness 回 Healthy，Swagger UI 和經代理的防偽請求皆回 200。
 - 停止 Worker，兩位 reviewer 對 R-1001 同時送出 approve，分別收到 200 和 409。實際待審數為 1，儀表板仍為 2。啟動 Worker 後透過 API 讀回 1。事件 ID 為 61410488-1b6d-4051-96de-8f6d734941cf。測試資料卷已清理。
-- 事件重送與故障注入使用獨立 xUnit 案例。尚未將瀏覽器、停啟及事件重送串成同一次展示。GitHub Actions 需要遠端執行才能確認結果。
+- 提交 `221df35` 的 [GitHub Actions 建置與整合測試](https://github.com/rainandcat/operations-backend/actions/runs/49322957973) 已通過。

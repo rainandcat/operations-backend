@@ -72,6 +72,10 @@ public sealed class OutboxEvent
     public required string Kind { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? ProcessedAt { get; set; }
+    public int FailureCount { get; set; }
+    public DateTimeOffset? NextAttemptAt { get; set; }
+    public DateTimeOffset? DeadLetteredAt { get; set; }
+    public string? LastErrorType { get; set; }
 }
 public sealed record ProcessedEvent(Guid Id, DateTimeOffset ProcessedAt);
 

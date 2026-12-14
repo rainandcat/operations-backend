@@ -34,7 +34,7 @@
 - 分頁使用 page（1 至 1000000）和 pageSize（1 至 100），預設 1、10。同值按 ID 升序。
 - 活動 kind 可用 credit、debit、transfer，status 可用 pending、completed、declined，sort 可用 newest、oldest。
 - 客戶 status 可用 active、restricted、pending_review，sort 可用 joined_oldest、name_asc。
-- 決策只允許 pending 轉為 approved、needs_info、rejected。成功後重查案件，摘要由 Worker 非同步更新。
+- 決策只允許 pending 轉為 approved、needs_info、rejected。成功後重查案件，會員可立即透過 notifications?kind=account 讀到一則 Review decision。案件、通知和事件同時提交，摘要由 Worker 非同步更新。
 
 ## 回應範例
 
