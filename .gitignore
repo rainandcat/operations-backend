@@ -1,0 +1,17 @@
+bin/
+obj/
+.dotnet/
+.vs/
+*.user
+*.suo
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+appsettings.Local.json
+appsettings.*.local.json
+
+# Local SQL script contains demo password hashes. Use --seed instead.
+/seed-demo.sql
