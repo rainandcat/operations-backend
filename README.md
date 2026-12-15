@@ -1,68 +1,85 @@
 # Operations Backend
 
-[![Backend CI](https://github.com/rainandcat/operations-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/rainandcat/operations-backend/actions/workflows/ci.yml)
+**Operations Platform · Review API & Background Worker**
 
-一個供會員站與營運站共用的 .NET 11 後端。核心案例是兩位審核員同時處理同一件案件，以及背景服務停機後如何補上儀表板統計。
+Two reviewers submit a decision for the same case. One receives HTTP 200, the other HTTP 409. The member can read the result while the Worker is offline, and the pending review count catches up when it resumes.
 
-[API 文件](docs/api.md) · [展示流程與設計問答](docs/interview.md) · [SQL Server 整合測試](tests/Operations.IntegrationTests/OperationsTests.cs) · [驗收清單](plan.md)
+兩名審核員同時處理同一案件，一人收到 HTTP 200，另一人收到 HTTP 409。Worker 停機時會員仍可查到結果，待審數在 Worker 恢復後補上。
 
-| 入口 | 可展示的操作 |
-| --- | --- |
-| react-operations-client | 會員登入、錢包、活動明細、通知與跨帳號資料隔離 |
-| react-operations-manager | 客戶搜尋、活動核對、審核決策與儀表板 |
-| Operations.Worker | 從 SQL Server Outbox 領取事件、重試、去重及更新摘要 |
+[API reference](docs/api.md) · [Interview walkthrough](docs/interview.md) · [SQL Server integration tests](tests/Operations.IntegrationTests/OperationsTests.cs) · [Client](https://github.com/rainandcat/react-operations-client) · [Manager](https://github.com/rainandcat/react-operations-manager)
 
-兩個 React 專案各自獨立，未設定旗標時使用 Mock。這個儲存庫包含後端、資料庫 migration 和測試。展示帳戶及交易資料均為虛構，公開市場行情由瀏覽器直連 Binance。
+[![Backend CI](https://github.com/rainandcat/operations-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/rainandcat/operations-backend/actions/workflows/ci.yml) · `.NET 11` `EF Core` `SQL Server 2022` `Docker Compose`
 
-[會員站原始碼](https://github.com/rainandcat/react-operations-client) · [營運站原始碼](https://github.com/rainandcat/react-operations-manager) · [會員站展示](https://react-operations-client.vercel.app/?mode=demo) · [營運站展示](https://react-operations-manager.vercel.app/login)
-
-兩個公開展示預設使用獨立的 Mock 資料。要看同一個審核結果如何同時影響會員通知與營運儀表板，請使用本機整合環境。
-
-## 快速啟動
-
-需要 Docker Compose v2 與可執行 SQL Server 2022 的 Linux 容器環境。以下 PowerShell 指令只在首次使用時建立本機 `.env`。啟動 SQL Server 容器會接受該映像的授權條款。這份組態使用 Developer 版、共用 sa 連線和開發文件，限本機展示。
-
-```powershell
-if (-not (Test-Path .env)) {
-    @(
-        "MSSQL_SA_PASSWORD=Sql!9$([guid]::NewGuid().ToString('N'))"
-        "DEMO_PASSWORD=App!9$([guid]::NewGuid().ToString('N'))"
-    ) | Set-Content .env -Encoding ascii
-}
-docker compose up --build -d
-docker compose ps -a
-Invoke-RestMethod http://127.0.0.1:5080/health/ready
+```mermaid
+flowchart TD
+    A["Reviewer A"] --> U{"Conditional update of pending case"}
+    B["Reviewer B"] --> U
+    U -->|Already decided| F["HTTP 409 · reload case"]
+    U -->|Changed one row| T["Write decision, member notification and Outbox event"]
+    T -->|Write fails| R["Roll back all three"]
+    T -->|Commit one SQL transaction| P["HTTP 200 · decision saved"]
+    P --> N["Member can read notification"]
+    P --> W["Worker claims committed event"]
+    W -->|Consumed| S["Write receipt, pending count and processed marker together"]
+    W -->|Attempts 1–4 fail| X["Schedule retry after 1, 2, 4 or 8 seconds"]
+    X --> W
+    W -->|Attempt 5 fails| D["Isolate event"]
 ```
 
-SQL 健康檢查通過後，init 執行 migration 和 seed，結束碼 0 代表成功。API 和 Worker 隨後啟動。若 API 尚在啟動，數秒後再查 readiness。可開啟 [Swagger UI](http://127.0.0.1:5080/swagger/index.html) 檢視端點。
+The [browser walkthrough](scripts/browser-demo.mjs) uses a fresh local database. For R-1001, it checks one success and one conflict, a notification visible to member2 while the pending summary stays at 7, and a drop to 6 after Worker recovery. Reprocessing the same event ID leaves one receipt and the same pending count.
 
-| 帳號 | 權限 |
+在全新的本機展示庫中，R-1001 提交後，member2 可讀取一則通知，待審摘要維持 7。Worker 恢復後摘要降為 6，同一事件重送後仍只有一筆收據。
+
+## Operations Platform
+
+| Application | Role · 角色 | Explore · 入口 |
+| --- | --- | --- |
+| [Client](https://github.com/rainandcat/react-operations-client) | Market dashboard and member portal · 行情與會員站 | [Fixed data](https://react-operations-client.vercel.app/?mode=demo) |
+| [Manager](https://github.com/rainandcat/react-operations-manager) | Customer operations and reviews · 客戶查詢與審核 | [Demo login](https://react-operations-manager.vercel.app/login) |
+| [Backend](https://github.com/rainandcat/operations-backend) | Review API and Worker · 審核 API 與背景服務 | [API reference](https://github.com/rainandcat/operations-backend/blob/main/docs/api.md) |
+
+| Mode · 模式 | Data source · 資料來源 |
 | --- | --- |
-| member1 到 member12 | 僅本人資料 |
-| operator | 儀表板、客戶與活動查詢 |
-| reviewer1、reviewer2 | 另可查閱及決定審核案件 |
+| Live market · 即時行情 | Client home reads public Binance REST and WebSocket feeds. Availability depends on connectivity. · 瀏覽器直連公開行情，受網路可用性影響。 |
+| Fixed market · 固定行情 | Client `/?mode=demo` uses bundled fixtures. · 明確選用內建資料。 |
+| Standalone · 公開展示 | Each React demo uses its own fictional accounts and records. · 兩站各自模擬帳戶與業務資料。 |
+| Integrated · 本機整合 | Use both React integration branches with `VITE_OPERATIONS_API=true`, local ASP.NET Core, SQL Server and the Worker. · 兩站透過本機 API 共用資料，行情模式可獨立切換。 |
 
-展示登入密碼為本機 `.env` 的 DEMO_PASSWORD。請保留該檔案，勿上傳。重跑 seed 不會重設密碼或覆蓋決策。新資料庫有 12 位客戶、75 筆活動、25 則通知及 15 件案件，其中 7 件待審。舊版展示庫重跑 seed 時會補入擴充資料，保留原有決策與未消費事件。
-
-```powershell
-docker compose logs --tail 30 api worker
-docker compose stop worker
-docker compose start worker
-docker compose down
-```
-
-`down` 保留 SQL 資料卷。容器重建後可能需要重新登入。若連接埠衝突可在 .env 設定 API_PORT，並同步調整前端代理目標。
-
-## 架構與資料模型
+[Client integration branch](https://github.com/rainandcat/react-operations-client/tree/integration/operations-http) · [Manager integration branch](https://github.com/rainandcat/react-operations-manager/tree/integration/operations-http) · [Local HTTPS, proxy and walkthrough](https://github.com/rainandcat/operations-backend#%E9%80%A3%E6%8E%A5%E5%85%A9%E5%80%8B-react-%E7%B6%B2%E7%AB%99)
 
 ```mermaid
 flowchart LR
-    C[React 會員站] -->|/api/v1/client| A[ASP.NET Core API]
-    M[React 營運站] -->|/api/v1/manager| A
-    A -->|EF Core| D[(SQL Server)]
-    W[.NET Worker] -->|領取 Outbox 並更新摘要| D
-    C -->|REST / WebSocket| B[Binance]
+    C["Client · Member"] -->|Public REST / WebSocket in live mode| B["Binance"]
+    subgraph Local["Local integration"]
+        API["ASP.NET Core API"] -->|Decision + notification + Outbox event| DB[("SQL Server")]
+        W["Worker"] -->|Claim events and update pending count| DB
+    end
+    C -->|Member APIs| API
+    M["Manager · Reviewer"] -->|Staff APIs| API
 ```
+
+Local integration only. The API commits the member notification with the decision. The Worker updates the dashboard's pending review count later.
+
+上圖為本機整合。API 在決策交易中寫入會員通知，Worker 稍後更新儀表板的待審數。
+
+## Engineering decisions · 工程設計
+
+- **Commit at the decision boundary.** The [review endpoint](src/Operations.Api/Program.cs#L114) updates only a pending case and commits the result with its notification and Outbox event. A competing decision must reload after a conflict. The pending count can lag while the committed result is already visible.
+- **Deduplicate the pending-count update in SQL Server.** The [Worker](src/Operations.Worker/DashboardProcessor.cs#L54) claims a due event with an update lock. Its transaction covers the pending count, event receipt and processed marker. An event can be delivered again, and its existing receipt prevents a second decrement.
+- **Isolate persistent failures.** The [retry handler](src/Operations.Worker/DashboardProcessor.cs#L20) schedules the first four retries and isolates the event on the fifth failure. Other events can continue. An isolated event can leave the pending count above the actual count until an operator fixes the cause and requeues it.
+
+| Failure or recovery · 失敗與復原 | Expected result · 預期結果 | Evidence · 驗證入口 |
+| --- | --- | --- |
+| Two reviewers decide R-1001 concurrently | One HTTP 200, one 409, one event and one notification. The successful reviewer and decision are persisted. | [Concurrent decision test](tests/Operations.IntegrationTests/OperationsTests.cs#L162) |
+| Outbox insert fails | Case stays pending, with no notification or event. The decision can be retried after recovery. | [Decision rollback test](tests/Operations.IntegrationTests/OperationsTests.cs#L188) |
+| Worker stops and restarts | The member can read the committed notification throughout. In the fresh demo database, the summary goes from 7 to 6 after restart. | [Browser assertions](scripts/browser-demo.mjs#L79) |
+| Receipt write fails | The pending count rolls back with the receipt. A later attempt can update both. | [Worker rollback and replay test](tests/Operations.IntegrationTests/OperationsTests.cs#L210) |
+| Same event ID is processed again | The receipt stays unique and the pending count is unchanged. | [Replay assertions](scripts/browser-demo.mjs#L90) |
+| An event keeps failing | Four scheduled delays precede isolation on the fifth failure. Other due events can continue. | [Isolation and requeue test](tests/Operations.IntegrationTests/OperationsTests.cs#L256) |
+| Operator requeues a repaired event | Requeue retains the event ID and consumption creates one receipt for it. | [Replay command](#失敗事件與人工重送) · [Isolation and requeue test](tests/Operations.IntegrationTests/OperationsTests.cs#L256) |
+
+<details>
+<summary>Data model and review sequence · 資料模型與審核時序</summary>
 
 ```mermaid
 erDiagram
@@ -105,8 +122,6 @@ erDiagram
 
 虛線代表程式中的邏輯關聯。ProcessedEvents 以事件 ID 去重，DashboardSummary 使用單一摘要列。
 
-## 審核如何保持一致
-
 ```mermaid
 sequenceDiagram
     participant R as Reviewer
@@ -131,9 +146,44 @@ sequenceDiagram
     A-->>R: 最新已提交摘要
 ```
 
-案件決策、會員通知與事件寫入同一交易。以 R-1001 為例，送審成功後 member2 即可查到結果，member1 看不到這則通知。儀表板的待審數由 Worker 稍後更新。API 和 Worker 的 JSON 日誌可用同一事件 ID 核對。
+</details>
 
-### 失敗事件與人工重送
+## 快速啟動
+
+需要 Docker Compose v2 與可執行 SQL Server 2022 的 Linux 容器環境。以下 PowerShell 指令只在首次使用時建立本機 `.env`。啟動 SQL Server 容器會接受該映像的授權條款。這份組態使用 Developer 版、共用 sa 連線和開發文件，限本機展示。
+
+```powershell
+if (-not (Test-Path .env)) {
+    @(
+        "MSSQL_SA_PASSWORD=Sql!9$([guid]::NewGuid().ToString('N'))"
+        "DEMO_PASSWORD=App!9$([guid]::NewGuid().ToString('N'))"
+    ) | Set-Content .env -Encoding ascii
+}
+docker compose up --build -d
+docker compose ps -a
+Invoke-RestMethod http://127.0.0.1:5080/health/ready
+```
+
+SQL 健康檢查通過後，init 執行 migration 和 seed，結束碼 0 代表成功。API 和 Worker 隨後啟動。若 API 尚在啟動，數秒後再查 readiness。可開啟 [Swagger UI](http://127.0.0.1:5080/swagger/index.html) 檢視端點。
+
+| 帳號 | 權限 |
+| --- | --- |
+| member1 到 member12 | 僅本人資料 |
+| operator | 儀表板、客戶與活動查詢 |
+| reviewer1、reviewer2 | 另可查閱及決定審核案件 |
+
+展示登入密碼為本機 `.env` 的 DEMO_PASSWORD。請保留該檔案，勿上傳。重跑 seed 不會重設密碼或覆蓋決策。新資料庫有 12 位客戶、75 筆活動、25 則通知及 15 件案件，其中 7 件待審。舊版展示庫重跑 seed 時會補入擴充資料，保留原有決策與未消費事件。
+
+```powershell
+docker compose logs --tail 30 api worker
+docker compose stop worker
+docker compose start worker
+docker compose down
+```
+
+`down` 保留 SQL 資料卷。容器重建後可能需要重新登入。若連接埠衝突可在 .env 設定 API_PORT，並同步調整前端代理目標。
+
+## 失敗事件與人工重送
 
 Worker 從到期且未隔離的事件中選最舊一筆。處理失敗時先回滾，再保存失敗次數、錯誤類別及下次重試時間。每筆事件依序等待 1、2、4、8 秒，第五次失敗後標記 DeadLetteredAt。隔離期間該筆決策仍有效，摘要有可能高於實際待審數。
 
@@ -194,16 +244,17 @@ node scripts/browser-demo.mjs ../../../react
 dotnet test Operations.slnx -c Release
 ```
 
-測試以 WebApplicationFactory 執行 API，預設透過 Windows 驗證連接 localhost 的 SQL Server，需建立及刪除測試資料庫的權限。也可透過環境變數 OPERATIONS_TEST_SQL 提供本機測試伺服器連線。每例覆寫資料庫名稱為 OperationsTests_ 加隨機 GUID，結束時只清除該庫。測試不使用 Compose 的 OperationsDemo。
+測試以 WebApplicationFactory 執行 API，預設透過 Windows 驗證連接 localhost 的 SQL Server，需建立及刪除測試資料庫的權限。也可將 `OPERATIONS_TEST_SQL` 設為隔離的本機 SQL Server 連線。每例覆寫資料庫名稱為 OperationsTests_ 加隨機 GUID，結束時只清除該庫。測試不使用 Compose 的 OperationsDemo。
+
+Additional integration coverage · 其他整合驗證
 
 | 案例 | 核對內容 |
 | --- | --- |
-| 初始化、文件及健康檢查 | migration 與 seed 重跑、Swagger、OpenAPI、live 與 ready |
-| 會員及員工 | Cookie 隔離、活動金額、跨帳號 404、登出、角色與防偽 |
-| 查詢 | 同時間依 ID 分頁、空結果、非法參數 |
-| 同案併發 | 一筆 200、一筆 409、唯一事件、重新登入後決策一致 |
-| 寫入故障 | Outbox 寫入失敗時案件回滾，恢復後可重試 |
-| 升級與隔離 | 舊事件可消費，第五次失敗後其他事件繼續處理，修復後可重送一次 |
-| 消費故障 | 收據失敗時摘要回滾，重送同一事件只扣一次 |
+| [初始化](tests/Operations.IntegrationTests/OperationsTests.cs#L84)、[文件及健康檢查](tests/Operations.IntegrationTests/OperationsTests.cs#L98) | migration 與 seed 重跑、Swagger、OpenAPI、live 與 ready |
+| [會員](tests/Operations.IntegrationTests/OperationsTests.cs#L109)及[員工](tests/Operations.IntegrationTests/OperationsTests.cs#L145) | Cookie 隔離、活動金額、跨帳號 404、登出、角色與防偽 |
+| [查詢](tests/Operations.IntegrationTests/OperationsTests.cs#L129) | 同時間依 ID 分頁、空結果、非法參數 |
+| [升級](tests/Operations.IntegrationTests/OperationsTests.cs#L239) | Migration 保留未處理事件，新版 Worker 可繼續消費 |
 
 [GitHub Actions](.github/workflows/ci.yml) 在 push、pull request 或手動觸發時建置 Release，啟動隔離的 SQL Server 容器，執行測試並上傳 TRX。
+
+完整開發驗收請參考 [專案驗收清單](plan.md)。
